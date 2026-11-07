@@ -189,7 +189,7 @@ function renderParams() {
     } else if (d.kind === "stream") {
       const on = p.stream !== false, multi = (p.n || 1) > 1;
       body = h("label", { class: "check" },
-        h("input", { type: "checkbox", checked: on, onchange: (e) => set("stream", e.target.checked) }),
+        h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => set("stream", e.target.checked) }),
         h("span", {}, on ? "Show partial renders while generating" : "Wait for the final image"),
         multi && on ? h("span", { class: "hint" }, " (single image only)") : null);
     } else if (d.kind === "seed") {
@@ -1687,7 +1687,7 @@ function formDialog(spec) {
       el = h("p", { class: "hint note" }, f.text);
     } else if (f.type === "check") {
       el = h("label", { class: "check" },
-        h("input", { type: "checkbox", checked: !!vals[f.key], onchange: (e) => { vals[f.key] = e.target.checked; refresh(); } }),
+        h("input", { type: "checkbox", role: "switch", checked: !!vals[f.key], onchange: (e) => { vals[f.key] = e.target.checked; refresh(); } }),
         h("span", {}, f.label));
     } else if (f.type === "textarea") {
       const input = h("textarea", { rows: f.rows || 6, maxlength: f.max, spellcheck: "true", "aria-label": f.label, oninput: (e) => { vals[f.key] = e.target.value; } }, vals[f.key]);
@@ -1709,7 +1709,7 @@ function formDialog(spec) {
   const pwFields = fields.filter((f) => f.type === "password");
   if (pwFields.length) {
     const toggle = h("label", { class: "check" },
-      h("input", { type: "checkbox", onchange: (e) => { for (const f of pwFields) inputs[f.key].type = e.target.checked ? "text" : "password"; } }),
+      h("input", { type: "checkbox", role: "switch", onchange: (e) => { for (const f of pwFields) inputs[f.key].type = e.target.checked ? "text" : "password"; } }),
       h("span", {}, "Show password"));
     rows.push({ el: toggle, show: (v) => pwFields.some((f) => !f.show || f.show(v)) });
     box.append(toggle);
