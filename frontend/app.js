@@ -40,8 +40,17 @@ const fmtSecs = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s
 const fmtBytes = (b) => (b > 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB");
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
+// text with clickable URLs; they open in the system browser, not inside the app window
+function linkify(text) {
+  return String(text).split(/(https?:\/\/[^\s]+)/).flatMap((part, i) => {
+    if (i % 2 === 0) return [part];
+    const url = part.replace(/[.,;:!?)]+$/, "");
+    return [h("a", { class: "ext", href: url, onclick: (e) => { e.preventDefault(); rt().BrowserOpenURL(url); } }, url), part.slice(url.length)];
+  });
+}
+
 function toast(msg, isErr, action) {
-  const t = h("div", { class: "toast" + (isErr ? " err" : "") }, msg,
+  const t = h("div", { class: "toast" + (isErr ? " err" : "") }, linkify(msg),
     action ? h("button", { class: "link", onclick: () => { t.remove(); action.fn(); } }, action.label) : null);
   $("toasts").append(t);
   setTimeout(() => t.remove(), isErr || action ? 7000 : 2600);
@@ -929,7 +938,7 @@ function jobCard(j) {
   }
   el.append(h("div", { class: "mname" }, j.modelName));
   if (j.state === "error") {
-    el.append(h("div", { class: "status", title: j.error }, j.error),
+    el.append(h("div", { class: "status" }, linkify(j.error)),
       h("div", { class: "acts" },
         h("button", { class: "btn sm", onclick: () => retryJob(j) }, "Retry"),
         h("button", { class: "btn sm", onclick: () => { S.jobs.delete(j.id); renderGrid(); } }, "Dismiss")));
@@ -2147,6 +2156,7 @@ function wire() {
   
 
   $("btnAddKey").onclick = openKeyDialog;
+  $("btnGithub").onclick = () => rt().BrowserOpenURL("https://github.com/Kollefranz/pennyframe");
   $("btnSettings").onclick = openSettings;
   $("settingsClose").onclick = () => $("dlgSettings").close();
   $("outOpen").onclick = () => go().OpenOutputDir();
