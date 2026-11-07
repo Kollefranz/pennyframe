@@ -945,7 +945,7 @@ function jobCard(j) {
   } else {
     put(el, h("div", { class: "spin" }),
       h("div", { class: "status", "data-job": j.id }, j.state === "queued" ? "Queued…" : elapsed(j)),
-      j.notes?.length ? h("div", { class: "status", title: j.notes.join("\n") }, "⚠ " + j.notes[0]) : null,
+      j.notes?.length ? h("div", { class: "status", title: j.notes.join("\n") }, "⚠ ", linkify(j.notes[0])) : null,
       h("button", { class: "btn sm", onclick: () => go().CancelJobs([j.id]) }, "Cancel"));
   }
   return el;
