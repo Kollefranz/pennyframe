@@ -12,13 +12,14 @@ cask "pennyframe" do
     strategy :github_latest
   end
 
+  depends_on :macos
+
   app "Pennyframe.app"
 
   # The app is ad-hoc signed but not notarized. Clearing the download quarantine stops Gatekeeper
   # from refusing the first launch.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Pennyframe.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Pennyframe.app"]
   end
 
   zap trash: [
