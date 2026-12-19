@@ -65,7 +65,8 @@ jobs:
         run: ./scripts/package-windows.ps1 -Version ($env:RAW_VERSION -replace '^v', '') -SkipTests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-windows
+          # Named by version: autopatch builds a 0.0.0 check and the real release in one run.
+          name: dist-windows-${{ env.RAW_VERSION }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7 # releases keep their own copy
@@ -90,7 +91,8 @@ jobs:
         run: bash scripts/package-macos.sh "${RAW_VERSION#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-macos
+          # Named by version: autopatch builds a 0.0.0 check and the real release in one run.
+          name: dist-macos-${{ env.RAW_VERSION }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7 # releases keep their own copy
@@ -109,9 +111,17 @@ jobs:
           ref: ${{ env.BUILD_REF }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: dist-*
+          pattern: dist-*-${{ env.RAW_VERSION }}
           merge-multiple: true
           path: dist
+      - name: Every file is this version's
+        run: |
+          v="${RAW_VERSION#v}"
+          ls -l dist
+          for f in "pennyframe-$v-windows-amd64.zip" "pennyframe-$v-windows-setup.exe" "pennyframe-$v-macos-universal.zip"; do
+            [ -f "dist/$f" ] || { echo "::error::dist/$f is missing"; exit 1; }
+          done
+          if ls dist | grep -v -- "-$v-"; then echo "::error::files from another build in dist"; exit 1; fi
       - name: Update Scoop manifest, Homebrew cask and checksums
         shell: pwsh
         run: ./scripts/update-manifests.ps1 -Version ($env:RAW_VERSION -replace '^v', '') -Repo '${{ github.repository }}'
