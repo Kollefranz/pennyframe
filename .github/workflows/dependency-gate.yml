@@ -1,0 +1,56 @@
+name: dependency-gate
+
+# Merges Dependabot PRs by the rules in scripts/depgate.sh, then lets autopatch decide on a release.
+# Runs when a CI run finishes and daily, so a PR waiting out its capability delay merges on time.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: dependency-gate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Installed through go, so the downloads are checked against the Go checksum database.
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+  CAPSLOCK: github.com/google/capslock/cmd/capslock@v0.3.4
+
+jobs:
+  gate:
+    # A CI run on main or on someone else's PR changes nothing here.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install analysers
+        run: |
+          go install "$GOVULNCHECK"
+          go install "$CAPSLOCK"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/depgate.sh
+      - name: Hand over to autopatch
+        if: steps.gate.outputs.merged == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run autopatch.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -40,6 +42,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -50,41 +54,13 @@ jobs:
       - name: Cask is valid Ruby
         run: ruby -c Casks/pennyframe.rb
 
-  # A Dependabot PR merges itself once both jobs above pass, exactly as tested (--match-head-commit).
-  # Go modules: any update. Actions: patch and minor; a new major waits for a person, since the old
-  # one keeps working and a broken release workflow would stop security releases.
-  # A PR that fails CI just stays open; Dependabot updates it when the next version comes out.
-  dependabot-merge:
-    needs: [test, macos-build]
+  # Dependency PRs also get the full release build (wails, installer, both platforms, no publish),
+  # so an update that compiles but breaks packaging never merges. dependency-gate.yml merges them.
+  release-build:
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: ./.github/workflows/release.yml
+    with:
+      version: 0.0.0
+      ref: ${{ github.event.pull_request.head.sha }}
     permissions:
-      contents: write
-      pull-requests: write
-      actions: write
-    steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - name: Merge
-        if: steps.meta.outputs.package-ecosystem == 'go_modules' || steps.meta.outputs.update-type != 'version-update:semver-major'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if ! gh pr merge "$PR" --squash --delete-branch --match-head-commit "$SHA"; then
-            # Usually another update merged first and this one now conflicts; Dependabot rebases it,
-            # CI runs again and this job retries.
-            echo "::notice::PR #$PR could not be merged now; it will be retried after Dependabot rebases it."
-            exit 0
-          fi
-          # Merges made with GITHUB_TOKEN start no push workflows, but they may start a dispatch.
-          # autopatch decides whether this is worth a release now or in the weekly batch.
-          gh workflow run autopatch.yml --ref main
-      - name: Hold major update
-        if: steps.meta.outputs.package-ecosystem != 'go_modules' && steps.meta.outputs.update-type == 'version-update:semver-major'
-        env:
-          NAMES: ${{ steps.meta.outputs.dependency-names }}
-        run: echo "::notice::Major update of $NAMES left open for review."
+      contents: write # ceiling only: release.yml's build jobs run read-only and publish is skipped

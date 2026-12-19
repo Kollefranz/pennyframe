@@ -116,18 +116,20 @@ The `release` workflow builds the Windows zip and installer and a universal macO
 
 To rehearse without publishing, run the workflow by hand (Actions → release → *Run workflow*, enter a version): it builds every package and uploads them as workflow artifacts only.
 
-**Automatic patch releases.** Dependency updates merge and ship without anyone watching:
+**Automatic updates.** Nobody maintains this repo by hand, so dependency and Go updates merge and ship by themselves. Every rule settles itself: a bad update waits or is retried, but nothing waits for a person.
 
-- **Dependabot** checks Go modules daily and GitHub Actions weekly, one PR per dependency. A new version must have been public for 7 days (30 for a major) before it is offered, so a broken or malicious publish is usually caught and pulled first. Security updates skip that wait.
-- **CI merges** each Dependabot PR once both jobs pass, exactly the commit that was tested. A version that fails CI stays open and blocks nothing else; Dependabot updates the PR when the next version is out. New majors of GitHub Actions wait for review (the old major keeps working).
-- **`autopatch`** runs daily and after each merge. It commits these to `main` only after `go mod verify`, `go vet` and `go test` pass:
-  - the newest patch release of the Go version in `go.mod` (standard-library security fixes);
-  - for any module its author *retracted* (Go's way of pulling a bad release), the newest non-retracted version that is at least 7 days old.
+- **Dependabot** opens one PR per dependency (Go modules daily, GitHub Actions weekly), only for versions public for 14 days (30 for a major), so most broken or hijacked releases are reported and pulled first. Security updates skip that wait.
+- **CI** runs the tests and, for Dependabot PRs, the full release build (wails, installer, both platforms, nothing published).
+- **`dependency-gate`** merges a PR once CI passed on exactly that commit, using `govulncheck` (known vulnerabilities the app really calls) and [capslock](https://github.com/google/capslock) (what a package can do: network, files, running programs, ...):
+  - it fixes a known vulnerability: merge now;
+  - it adds one: wait for a version without it;
+  - a package gains a capability: wait until the version has been public for 90 days, the case a hijacked release that phones home or runs something would fall into;
+  - otherwise: merge.
+- **`autopatch`** runs daily: moves `go.mod` to the newest supported Go release and off module versions their authors retracted (Go's way of pulling a bad release). The change must pass the tests and the full release build first, or it is dropped and retried. It then releases, never shipping a known vulnerability the last release didn't have: at once if the last release has one that `main` fixes, or after a Go or retraction change; otherwise in weekly batches. A `feat` commit since the last tag bumps the minor version, anything else the patch.
 
-  Then `govulncheck` must find no known vulnerability that the app actually reaches; otherwise the run fails, GitHub emails you, and nothing is released.
-- **Releases** go out as the next patch version through the `release` workflow: at once when the latest release has a known vulnerability, a Go patch release came out or a version was retracted; otherwise at most weekly. This happens only if `go.mod`/`go.sum` changed and every commit since the last tag is housekeeping (`chore`, `ci`, `docs`, `test`, `style`, `build`). Feature or fix commits still need a tag by hand, as above; until then updates collect on `main`.
+Actions are pinned to commit hashes, which can't be moved to other code the way tags can. Build and test jobs get a read-only token that isn't left in git, since they run dependency code. Each run's summary says what was decided and why.
 
-Each run's summary says what it decided. Actions are pinned to commit hashes, which can't be moved to other code the way tags can.
+None of this can recognise a well-hidden malicious release by itself; it relies on time for others to notice, and on capslock to slow down the updates that gain new powers.
 
 ## Development
 

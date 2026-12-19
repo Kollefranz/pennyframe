@@ -1,14 +1,13 @@
 name: autopatch
 
-# Keeps released builds patched with nobody around (README: "Automatic patch releases").
-# Runs daily and after each Dependabot merge:
-#  1. Maintenance, committed to main only if go vet and go test pass:
-#     - go.mod moves to the newest patch release of its Go minor (standard-library security fixes);
-#     - a dependency whose author retracted its version moves to a good one.
-#  2. Gate: govulncheck must find no known, reachable vulnerability in main. A failure fails the
-#     run (GitHub emails you) and nothing is released.
-#  3. Release the next patch version through release.yml when scripts/autopatch.sh plan says so:
-#     at once for a security fix, a retraction or a Go patch release; otherwise in weekly batches.
+# Keeps released builds patched with nobody around (README: "Automatic updates").
+# Runs daily and after dependency-gate merges something:
+#  1. maintain: move go.mod to the newest supported Go release and off retracted module versions.
+#     The change must pass go vet, go test and the full release build before it lands on main;
+#     if it doesn't, it is dropped and tried again the next day.
+#  2. plan: compare known vulnerabilities in main and in the last release, then ask
+#     scripts/autopatch.sh plan whether to release: at once for a fix, otherwise weekly.
+#  3. release: publish through release.yml.
 on:
   schedule:
     - cron: '17 4 * * *'
@@ -20,30 +19,30 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  # Run through go, so its download is checked against the Go checksum database.
+  # Installed through go, so the download is checked against the Go checksum database.
   GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 jobs:
-  check:
+  maintain:
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
     outputs:
-      version: ${{ steps.plan.outputs.version }}
-      ref: ${{ steps.plan.outputs.ref }}
+      sha: ${{ steps.push.outputs.sha }}
     steps:
       # Keep LF endings so bash can run the script and sed can match go.mod.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-          fetch-depth: 0 # tags and history since the last release
-
+          persist-credentials: false # the tests run dependency code; the token is only given to the push
       - id: toolchain
         run: echo "change=$(bash scripts/autopatch.sh toolchain)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -51,53 +50,112 @@ jobs:
           go-version-file: go.mod
       - id: retracted
         run: |
-          bash scripts/autopatch.sh retracted > retracted.txt
-          [ -s retracted.txt ] && echo "change=yes" >> "$GITHUB_OUTPUT" || true
-
-      - name: Test and commit maintenance
-        id: maint
+          bash scripts/autopatch.sh retracted > "$RUNNER_TEMP/retracted.txt"
+          if [ -s "$RUNNER_TEMP/retracted.txt" ]; then echo "change=yes" >> "$GITHUB_OUTPUT"; fi
+      - id: test
         if: steps.toolchain.outputs.change != '' || steps.retracted.outputs.change != ''
+        run: |
+          if go mod verify && go vet ./... && go test ./...; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Maintenance changes failed the tests; dropped, trying again tomorrow."
+          fi
+      - id: push
+        if: steps.test.outputs.ok == '1'
         env:
           GO_CHANGE: ${{ steps.toolchain.outputs.change }}
+          TOKEN: ${{ github.token }}
         run: |
-          go mod verify
-          go vet ./...
-          go test ./...
           {
             if [ -n "$GO_CHANGE" ]; then echo "chore(deps): build with $GO_CHANGE"; else echo "chore(deps): move off retracted module versions"; fi
-            if [ -s retracted.txt ]; then echo; echo "Retracted by their authors:"; sed 's/^/- /' retracted.txt; fi
-          } > msg.txt
-          rm retracted.txt
+            if [ -s "$RUNNER_TEMP/retracted.txt" ]; then echo; echo "Retracted by their authors:"; sed 's/^/- /' "$RUNNER_TEMP/retracted.txt"; fi
+          } > "$RUNNER_TEMP/msg.txt"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -a -F msg.txt
-          git push origin HEAD:main
-          echo "urgent=1" >> "$GITHUB_OUTPUT"
+          git commit -a -F "$RUNNER_TEMP/msg.txt"
+          git push --force "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/autopatch/maintenance
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: No known vulnerabilities in main
-        run: go run "$GOVULNCHECK" -tags desktop,production ./...
+  maintain-build:
+    needs: maintain
+    if: needs.maintain.outputs.sha != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      version: 0.0.0
+      ref: ${{ needs.maintain.outputs.sha }}
+    permissions:
+      contents: write # ceiling only: release.yml's build jobs run read-only and publish is skipped
 
-      - name: Is the latest release vulnerable?
-        id: shipped
-        if: steps.maint.outputs.urgent != '1'
+  land:
+    needs: [maintain, maintain-build]
+    if: needs.maintain.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      landed: ${{ steps.land.outputs.landed }}
+    steps:
+      - id: land
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ needs.maintain.outputs.sha }}
+        run: |
+          remote="https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git init -q && git fetch -q "$remote" autopatch/maintenance
+          # Fast-forward only: if main moved meanwhile, the change is rebuilt on top tomorrow.
+          if git push "$remote" "$SHA:refs/heads/main"; then
+            echo "landed=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::main moved during the build; the maintenance change is retried tomorrow."
+          fi
+          git push "$remote" :refs/heads/autopatch/maintenance || true
+
+  plan:
+    needs: [maintain, maintain-build, land]
+    # Plan even when there was no maintenance or it failed: dependency updates still need shipping.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      ref: ${{ steps.plan.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0 # tags and history since the last release
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: |
+          go install "$GOVULNCHECK"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      # Releasing must never make things worse: main may not call a known vulnerability that the
+      # last release doesn't. If the last release calls one that main doesn't, release now.
+      - id: vulns
         run: |
           last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*') || exit 0
           git worktree add -q "$RUNNER_TEMP/shipped" "$last"
-          set +e
-          (cd "$RUNNER_TEMP/shipped" && go run "$GOVULNCHECK" -tags desktop,production ./...)
-          code=$?
-          set -e
-          # 3 = vulnerabilities found. main is clean (previous step), so releasing fixes them.
-          if [ "$code" = 3 ]; then
-            echo "::warning::$last ships a known vulnerability that main fixes; releasing now."
-            echo "urgent=1" >> "$GITHUB_OUTPUT"
-          elif [ "$code" != 0 ]; then
-            echo "::notice::Could not scan $last (exit $code); treating it as not urgent."
+          if ! bash scripts/autopatch.sh vulns . > main.txt || ! bash scripts/autopatch.sh vulns "$RUNNER_TEMP/shipped" > shipped.txt; then
+            echo "::warning::govulncheck failed; releasing on the normal schedule without the vulnerability comparison."
+            exit 0
           fi
-
+          added=$(comm -13 shipped.txt main.txt | paste -sd, -)
+          fixed=$(comm -23 shipped.txt main.txt | paste -sd, -)
+          if [ -n "$added" ] && [ -z "$fixed" ]; then
+            echo "::warning::main calls known vulnerabilities $added that $last doesn't; not releasing until a fix arrives."
+            echo "block=1" >> "$GITHUB_OUTPUT"
+          elif [ -n "$fixed" ]; then
+            echo "::notice::$last calls known vulnerabilities $fixed that main fixes; releasing now."
+            echo "urgent=1" >> "$GITHUB_OUTPUT"
+          fi
       - id: plan
+        if: steps.vulns.outputs.block != '1'
         env:
-          URGENT: ${{ steps.maint.outputs.urgent || steps.shipped.outputs.urgent || '0' }}
+          URGENT: ${{ (needs.land.outputs.landed == '1' || steps.vulns.outputs.urgent == '1') && '1' || '0' }}
         run: |
           version=$(bash scripts/autopatch.sh plan 2> plan.txt)
           cat plan.txt
@@ -106,11 +164,12 @@ jobs:
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   release:
-    needs: check
-    if: needs.check.outputs.version != ''
+    needs: plan
+    if: needs.plan.outputs.version != ''
     uses: ./.github/workflows/release.yml
     with:
-      version: ${{ needs.check.outputs.version }}
-      ref: ${{ needs.check.outputs.ref }}
+      version: ${{ needs.plan.outputs.version }}
+      ref: ${{ needs.plan.outputs.ref }}
+      publish: true
     permissions:
       contents: write

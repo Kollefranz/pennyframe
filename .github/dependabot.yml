@@ -1,10 +1,11 @@
-# Dependency PRs that look after themselves (see "Automatic patch releases" in the README).
+# Dependency PRs for a repo nobody reviews (README: "Automatic updates").
 #
-# - cooldown: a version must be public for a week (a month for majors) before Dependabot offers it,
-#   so a broken or malicious release is usually reported and yanked before it reaches us.
+# - cooldown: a version must be public for 14 days (30 for a major) before Dependabot offers it,
+#   so a broken or hijacked release is usually reported and pulled before it reaches us.
 #   Security updates skip the cooldown.
 # - One PR per dependency: a bad version fails CI on its own and blocks nothing else. It waits until
-#   the next version arrives; Dependabot then updates that PR, and it merges once CI passes.
+#   the next version arrives; Dependabot then updates that PR.
+# - dependency-gate.yml decides when each PR merges; there is no review step.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -15,7 +16,7 @@ updates:
       timezone: Europe/Oslo
     open-pull-requests-limit: 10
     cooldown:
-      default-days: 7
+      default-days: 14
       semver-major-days: 30
     commit-message:
       prefix: chore(deps)
@@ -28,7 +29,7 @@ updates:
       time: "05:00"
       timezone: Europe/Oslo
     cooldown:
-      default-days: 7
+      default-days: 14
       semver-major-days: 30
     commit-message:
       prefix: ci(deps)

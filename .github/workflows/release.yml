@@ -3,7 +3,8 @@ name: release
 # Push a tag like v0.3.0 to build the Windows zip + installer and the macOS app, publish them as a
 # GitHub release, and update the Scoop manifest and Homebrew cask.
 # "Run workflow" (workflow_dispatch) does a dry run: it builds everything but publishes nothing.
-# autopatch.yml calls it (workflow_call) to publish a patch release of a given commit.
+# workflow_call builds a given commit: autopatch.yml publishes with it, and ci.yml and autopatch.yml
+# dry-run it to prove a dependency or Go update still builds and packages.
 on:
   push:
     tags: ['v*']
@@ -19,12 +20,18 @@ on:
         type: string
         required: true
       ref:
-        description: Commit to build and tag
+        description: Commit to build (and tag, when publishing)
         type: string
         required: true
+      publish:
+        description: Publish a release; false builds only
+        type: boolean
+        default: false
 
+# Build jobs compile and package code that includes dependency updates, so they get a read-only
+# token that isn't left in git config. Only publish can write.
 permissions:
-  contents: write
+  contents: read
 
 env:
   # A tag push has no inputs; a dispatch or a call names the version.
@@ -40,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILD_REF }}
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -60,6 +68,7 @@ jobs:
           name: dist-windows
           path: dist/*
           if-no-files-found: error
+          retention-days: 7 # releases keep their own copy
 
   macos:
     runs-on: macos-latest
@@ -68,6 +77,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILD_REF }}
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -83,13 +93,16 @@ jobs:
           name: dist-macos
           path: dist/*
           if-no-files-found: error
+          retention-days: 7 # releases keep their own copy
 
   publish:
-    # A tag push or a call from autopatch publishes; a manual run is a dry run.
-    if: github.event_name == 'push' || inputs.ref
+    # A tag push or a publishing call; a manual run or a build-only call stops after building.
+    if: github.event_name == 'push' || inputs.publish
     needs: [windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
