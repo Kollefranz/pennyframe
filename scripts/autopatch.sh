@@ -51,8 +51,8 @@ safe_version() {
 	local path=$1 cutoff v t
 	cutoff=$(date -u -d "$COOLDOWN_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
 	# -versions leaves out retracted versions.
-	for v in $(go list -m -versions -f '{{range .Versions}}{{.}} {{end}}' "$path" | tr ' ' '\n' | grep -v -- - | sort -rV); do
-		t=$(go list -m -f '{{.Time.UTC.Format "2006-01-02T15:04:05Z"}}' "$path@$v")
+	for v in $(GOFLAGS=-mod=mod go list -m -versions -f '{{range .Versions}}{{.}} {{end}}' "$path" | tr ' ' '\n' | grep -v -- - | sort -rV); do
+		t=$(GOFLAGS=-mod=mod go list -m -f '{{.Time.UTC.Format "2006-01-02T15:04:05Z"}}' "$path@$v")
 		if [[ $t < $cutoff ]]; then
 			echo "$v"
 			return 0
@@ -62,7 +62,12 @@ safe_version() {
 
 retracted() {
 	local bad m path from to moved=0
-	bad=$(go list -m -retracted -f '{{if .Retracted}}{{.Path}}@{{.Version}}{{end}}' all | sed '/^$/d')
+	TMPDIR_RETRACT=$(mktemp -d)
+	# Reading retractions fetches newer go.mod files, which go.sum doesn't cover: allow that with
+	# -mod=mod and put go.mod and go.sum back afterwards, so only real moves change them.
+	cp go.mod "$TMPDIR_RETRACT/go.mod" && cp go.sum "$TMPDIR_RETRACT/go.sum"
+	bad=$(GOFLAGS=-mod=mod go list -m -retracted -f '{{if .Retracted}}{{.Path}}@{{.Version}}{{end}}' all | sed '/^$/d')
+	cp "$TMPDIR_RETRACT/go.mod" go.mod && cp "$TMPDIR_RETRACT/go.sum" go.sum
 	if [[ -z $bad ]]; then
 		say "No dependency is on a retracted version."
 		return 0
@@ -74,7 +79,7 @@ retracted() {
 			say "::warning::$path $from was retracted, and no other version is $COOLDOWN_DAYS days old yet; trying again next run."
 			continue
 		fi
-		go get "$path@$to"
+		GOFLAGS=-mod=mod go get "$path@$to"
 		say "$path: $from was retracted -> $to"
 		echo "$path $from -> $to"
 		moved=1
