@@ -12,15 +12,24 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+# Actions are pinned to commits: a tag can be moved to other code, a commit can't. Dependabot keeps
+# the pins and the version comments current.
 jobs:
   test:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Every module in the cache must match the hashes in go.sum.
+      - run: go mod verify
       - run: go vet ./...
       - run: go test ./...
       - name: Manifest is valid JSON
@@ -32,8 +41,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # wails build passes this framework to the linker itself; plain go build needs it spelled out.
@@ -42,3 +53,14 @@ jobs:
           CGO_LDFLAGS: -framework UniformTypeIdentifiers
       - name: Cask is valid Ruby
         run: ruby -c Casks/pennyframe.rb
+
+  # Dependency PRs also get the full release build (wails, installer, both platforms, no publish),
+  # so an update that compiles but breaks packaging never merges. dependency-gate.yml merges them.
+  release-build:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    uses: ./.github/workflows/release.yml
+    with:
+      version: 0.0.0
+      ref: ${{ github.event.pull_request.head.sha }}
+    permissions:
+      contents: write # ceiling only: release.yml's build jobs run read-only and publish is skipped

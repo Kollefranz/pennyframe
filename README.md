@@ -116,7 +116,20 @@ The `release` workflow builds the Windows zip and installer and a universal macO
 
 To rehearse without publishing, run the workflow by hand (Actions → release → *Run workflow*, enter a version): it builds every package and uploads them as workflow artifacts only.
 
-Locally: `./scripts/package-windows.ps1 -Version 0.3.0` (PowerShell 7, the wails CLI and [Inno Setup](https://jrsoftware.org/isinfo.php); `-NoInstaller` skips Inno) or `./scripts/package-macos.sh 0.3.0` on a Mac. Both write to `dist/`. `scripts/update-manifests.ps1` is what points the manifests at those files, so don't commit its changes unless you also publish those exact files.
+**Automatic updates.** Nobody maintains this repo by hand, so dependency and Go updates merge and ship by themselves. Every rule settles itself: a bad update waits or is retried, but nothing waits for a person.
+
+- **Dependabot** opens one PR per dependency (Go modules daily, GitHub Actions weekly), only for versions public for 14 days (30 for a major), so most broken or hijacked releases are reported and pulled first. Security updates skip that wait.
+- **CI** runs the tests and, for Dependabot PRs, the full release build (wails, installer, both platforms, nothing published).
+- **`dependency-gate`** merges a PR once CI passed on exactly that commit, using `govulncheck` (known vulnerabilities the app really calls) and [capslock](https://github.com/google/capslock) (what a package can do: network, files, running programs, ...):
+  - it fixes a known vulnerability: merge now;
+  - it adds one: wait for a version without it;
+  - a package gains a capability: wait until the version has been public for 90 days, the case a hijacked release that phones home or runs something would fall into;
+  - otherwise: merge.
+- **`autopatch`** runs daily: moves `go.mod` to the newest supported Go release and off module versions their authors retracted (Go's way of pulling a bad release). The change must pass the tests and the full release build first, or it is dropped and retried. It then releases, never shipping a known vulnerability the last release didn't have: at once if the last release has one that `main` fixes, or after a Go or retraction change; otherwise in weekly batches. A `feat` commit since the last tag bumps the minor version, anything else the patch.
+
+Actions are pinned to commit hashes, which can't be moved to other code the way tags can. Build and test jobs get a read-only token that isn't left in git, since they run dependency code. Each run's summary says what was decided and why.
+
+None of this can recognise a well-hidden malicious release by itself; it relies on time for others to notice, and on capslock to slow down the updates that gain new powers.
 
 ## Development
 
