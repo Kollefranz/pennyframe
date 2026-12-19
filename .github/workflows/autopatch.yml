@@ -165,7 +165,8 @@ jobs:
 
   release:
     needs: plan
-    if: needs.plan.outputs.version != ''
+    # Explicit, or a failed maintain job earlier in the chain would skip the release too.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.version != '' }}
     uses: ./.github/workflows/release.yml
     with:
       version: ${{ needs.plan.outputs.version }}
