@@ -116,6 +116,13 @@ The `release` workflow builds the Windows zip and installer and a universal macO
 
 To rehearse without publishing, run the workflow by hand (Actions → release → *Run workflow*, enter a version): it builds every package and uploads them as workflow artifacts only.
 
+**Automatic patch releases.** Dependabot opens weekly PRs for Go modules and GitHub Actions. Patch and minor updates merge themselves once CI passes; majors wait for review. After a merge, and every Tuesday, the `autopatch` workflow:
+
+- moves `go.mod` to the newest patch release of its Go version (after `go vet` and `go test` pass with it), so builds get standard-library security fixes;
+- publishes the next patch version (say v0.3.6) if go.mod or go.sum changed since the last tag and every commit since then is housekeeping (`chore`, `ci`, `docs`, `test`, `style`, `build`).
+
+Feature or fix commits still need a tag by hand, as above; the dependency updates ship with that release. The run's summary says what it decided.
+
 Locally: `./scripts/package-windows.ps1 -Version 0.3.0` (PowerShell 7, the wails CLI and [Inno Setup](https://jrsoftware.org/isinfo.php); `-NoInstaller` skips Inno) or `./scripts/package-macos.sh 0.3.0` on a Mac. Both write to `dist/`. `scripts/update-manifests.ps1` is what points the manifests at those files, so don't commit its changes unless you also publish those exact files.
 
 ## Development

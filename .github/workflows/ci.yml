@@ -42,3 +42,28 @@ jobs:
           CGO_LDFLAGS: -framework UniformTypeIdentifiers
       - name: Cask is valid Ruby
         run: ruby -c Casks/pennyframe.rb
+
+  # Dependabot PRs with only patch/minor updates merge themselves once both jobs above pass; the
+  # autopatch workflow then decides whether that is worth a release. Majors wait for a person.
+  dependabot-merge:
+    needs: [test, macos-build]
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+      - name: Merge and hand over to autopatch
+        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr merge "$PR" --squash --delete-branch
+          # A merge made with GITHUB_TOKEN starts no push workflows, but it may start a dispatch.
+          gh workflow run autopatch.yml --ref main

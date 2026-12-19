@@ -1,0 +1,29 @@
+# Weekly dependency PRs. Patch and minor Go updates are merged by ci.yml once the tests pass, and
+# autopatch.yml then ships them as a patch release. Major updates wait for a person.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Oslo
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      go-deps:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Oslo
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,0 +1,72 @@
+name: autopatch
+
+# Keeps released builds patched without a person tagging every dependency bump.
+#  1. Raises go.mod to the newest patch release of its Go minor (stdlib security fixes), after
+#     the tests pass with it, and commits that to main.
+#  2. If everything since the last tag is housekeeping and the Go dependencies changed, publishes
+#     the next patch version through release.yml. Feature or fix commits wait for a manual tag.
+# ci.yml starts it after merging a Dependabot PR; the weekly run picks up new Go releases.
+on:
+  schedule:
+    - cron: '17 4 * * 2' # Tuesdays, after Monday's Dependabot PRs
+  workflow_dispatch:
+
+# One at a time; a queued run sees the tag the previous one made.
+concurrency:
+  group: autopatch
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      ref: ${{ steps.plan.outputs.ref }}
+    steps:
+      # Keep LF endings so bash can run the script and sed can match go.mod.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0 # tags and history since the last release
+      - id: toolchain
+        run: echo "go=$(bash scripts/autopatch.sh toolchain)" >> "$GITHUB_OUTPUT"
+      - if: steps.toolchain.outputs.go != ''
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test and commit the Go patch release
+        if: steps.toolchain.outputs.go != ''
+        env:
+          GO_VERSION: ${{ steps.toolchain.outputs.go }}
+        run: |
+          go vet ./...
+          go test ./...
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(deps): build with Go $GO_VERSION"
+          git push origin HEAD:main
+      - id: plan
+        run: |
+          version=$(bash scripts/autopatch.sh plan 2> plan.txt)
+          cat plan.txt
+          { echo '### autopatch'; echo; echo '```'; cat plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check
+    if: needs.check.outputs.version != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      ref: ${{ needs.check.outputs.ref }}
+    permissions:
+      contents: write

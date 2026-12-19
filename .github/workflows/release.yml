@@ -3,6 +3,7 @@ name: release
 # Push a tag like v0.3.0 to build the Windows zip + installer and the macOS app, publish them as a
 # GitHub release, and update the Scoop manifest and Homebrew cask.
 # "Run workflow" (workflow_dispatch) does a dry run: it builds everything but publishes nothing.
+# autopatch.yml calls it (workflow_call) to publish a patch release of a given commit.
 on:
   push:
     tags: ['v*']
@@ -11,12 +12,25 @@ on:
       version:
         description: Version to build, like 0.3.0
         required: true
+  workflow_call:
+    inputs:
+      version:
+        description: Version to release, like 0.3.6
+        type: string
+        required: true
+      ref:
+        description: Commit to build and tag
+        type: string
+        required: true
 
 permissions:
   contents: write
 
 env:
-  RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+  # A tag push has no inputs; a dispatch or a call names the version.
+  RAW_VERSION: ${{ inputs.version || github.ref_name }}
+  # The commit to build: the tag for a push, the caller's commit for a call.
+  BUILD_REF: ${{ inputs.ref || github.sha }}
 
 jobs:
   windows:
@@ -24,13 +38,16 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install wails
         shell: bash
+        # The CLI must match the wails module in go.mod, which Dependabot keeps current.
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Install Inno Setup
         shell: pwsh
@@ -49,12 +66,15 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install wails
+        # The CLI must match the wails module in go.mod, which Dependabot keeps current.
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Package (universal .app zip)
         run: bash scripts/package-macos.sh "${RAW_VERSION#v}"
@@ -65,12 +85,15 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push'
+    # A tag push or a call from autopatch publishes; a manual run is a dry run.
+    if: github.event_name == 'push' || inputs.ref
     needs: [windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BUILD_REF }}
       - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
@@ -82,7 +105,10 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --title "${{ github.ref_name }}" --generate-notes
+        # For a call the tag doesn't exist yet; --target creates it on the built commit.
+        run: |
+          tag="v${RAW_VERSION#v}"
+          gh release create "$tag" dist/* --title "$tag" --target "$BUILD_REF" --generate-notes
       - name: Commit updated manifests to main
         run: |
           cp bucket/pennyframe.json "$RUNNER_TEMP/pennyframe.json"
@@ -95,5 +121,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bucket/pennyframe.json Casks/pennyframe.rb
-          git diff --cached --quiet || git commit -m "chore(bucket): update pennyframe to ${{ github.ref_name }}"
+          git diff --cached --quiet || git commit -m "chore(bucket): update pennyframe to v${RAW_VERSION#v}"
           git push origin main
