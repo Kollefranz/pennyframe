@@ -12,15 +12,22 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+# Actions are pinned to commits: a tag can be moved to other code, a commit can't. Dependabot keeps
+# the pins and the version comments current.
 jobs:
   test:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Every module in the cache must match the hashes in go.sum.
+      - run: go mod verify
       - run: go vet ./...
       - run: go test ./...
       - name: Manifest is valid JSON
@@ -32,8 +39,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # wails build passes this framework to the linker itself; plain go build needs it spelled out.
@@ -43,8 +50,10 @@ jobs:
       - name: Cask is valid Ruby
         run: ruby -c Casks/pennyframe.rb
 
-  # Dependabot PRs with only patch/minor updates merge themselves once both jobs above pass; the
-  # autopatch workflow then decides whether that is worth a release. Majors wait for a person.
+  # A Dependabot PR merges itself once both jobs above pass, exactly as tested (--match-head-commit).
+  # Go modules: any update. Actions: patch and minor; a new major waits for a person, since the old
+  # one keeps working and a broken release workflow would stop security releases.
+  # A PR that fails CI just stays open; Dependabot updates it when the next version comes out.
   dependabot-merge:
     needs: [test, macos-build]
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
@@ -56,14 +65,26 @@ jobs:
       actions: write
     steps:
       - id: meta
-        uses: dependabot/fetch-metadata@v2
-      - name: Merge and hand over to autopatch
-        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Merge
+        if: steps.meta.outputs.package-ecosystem == 'go_modules' || steps.meta.outputs.update-type != 'version-update:semver-major'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          gh pr merge "$PR" --squash --delete-branch
-          # A merge made with GITHUB_TOKEN starts no push workflows, but it may start a dispatch.
+          if ! gh pr merge "$PR" --squash --delete-branch --match-head-commit "$SHA"; then
+            # Usually another update merged first and this one now conflicts; Dependabot rebases it,
+            # CI runs again and this job retries.
+            echo "::notice::PR #$PR could not be merged now; it will be retried after Dependabot rebases it."
+            exit 0
+          fi
+          # Merges made with GITHUB_TOKEN start no push workflows, but they may start a dispatch.
+          # autopatch decides whether this is worth a release now or in the weekly batch.
           gh workflow run autopatch.yml --ref main
+      - name: Hold major update
+        if: steps.meta.outputs.package-ecosystem != 'go_modules' && steps.meta.outputs.update-type == 'version-update:semver-major'
+        env:
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
+        run: echo "::notice::Major update of $NAMES left open for review."

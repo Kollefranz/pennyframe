@@ -1,29 +1,34 @@
-# Weekly dependency PRs. Patch and minor Go updates are merged by ci.yml once the tests pass, and
-# autopatch.yml then ships them as a patch release. Major updates wait for a person.
+# Dependency PRs that look after themselves (see "Automatic patch releases" in the README).
+#
+# - cooldown: a version must be public for a week (a month for majors) before Dependabot offers it,
+#   so a broken or malicious release is usually reported and yanked before it reaches us.
+#   Security updates skip the cooldown.
+# - One PR per dependency: a bad version fails CI on its own and blocks nothing else. It waits until
+#   the next version arrives; Dependabot then updates that PR, and it merges once CI passes.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
+      interval: daily
+      time: "05:00"
       timezone: Europe/Oslo
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     commit-message:
       prefix: chore(deps)
-    groups:
-      go-deps:
-        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
       day: monday
-      time: "06:00"
+      time: "05:00"
       timezone: Europe/Oslo
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     commit-message:
       prefix: ci(deps)
-    groups:
-      actions:
-        patterns: ["*"]

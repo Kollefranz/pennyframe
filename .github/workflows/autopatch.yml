@@ -1,14 +1,17 @@
 name: autopatch
 
-# Keeps released builds patched without a person tagging every dependency bump.
-#  1. Raises go.mod to the newest patch release of its Go minor (stdlib security fixes), after
-#     the tests pass with it, and commits that to main.
-#  2. If everything since the last tag is housekeeping and the Go dependencies changed, publishes
-#     the next patch version through release.yml. Feature or fix commits wait for a manual tag.
-# ci.yml starts it after merging a Dependabot PR; the weekly run picks up new Go releases.
+# Keeps released builds patched with nobody around (README: "Automatic patch releases").
+# Runs daily and after each Dependabot merge:
+#  1. Maintenance, committed to main only if go vet and go test pass:
+#     - go.mod moves to the newest patch release of its Go minor (standard-library security fixes);
+#     - a dependency whose author retracted its version moves to a good one.
+#  2. Gate: govulncheck must find no known, reachable vulnerability in main. A failure fails the
+#     run (GitHub emails you) and nothing is released.
+#  3. Release the next patch version through release.yml when scripts/autopatch.sh plan says so:
+#     at once for a security fix, a retraction or a Go patch release; otherwise in weekly batches.
 on:
   schedule:
-    - cron: '17 4 * * 2' # Tuesdays, after Monday's Dependabot PRs
+    - cron: '17 4 * * *'
   workflow_dispatch:
 
 # One at a time; a queued run sees the tag the previous one made.
@@ -19,10 +22,14 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  # Run through go, so its download is checked against the Go checksum database.
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -32,28 +39,65 @@ jobs:
     steps:
       # Keep LF endings so bash can run the script and sed can match go.mod.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0 # tags and history since the last release
+
       - id: toolchain
-        run: echo "go=$(bash scripts/autopatch.sh toolchain)" >> "$GITHUB_OUTPUT"
-      - if: steps.toolchain.outputs.go != ''
-        uses: actions/setup-go@v7
+        run: echo "change=$(bash scripts/autopatch.sh toolchain)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Test and commit the Go patch release
-        if: steps.toolchain.outputs.go != ''
-        env:
-          GO_VERSION: ${{ steps.toolchain.outputs.go }}
+      - id: retracted
         run: |
+          bash scripts/autopatch.sh retracted > retracted.txt
+          [ -s retracted.txt ] && echo "change=yes" >> "$GITHUB_OUTPUT" || true
+
+      - name: Test and commit maintenance
+        id: maint
+        if: steps.toolchain.outputs.change != '' || steps.retracted.outputs.change != ''
+        env:
+          GO_CHANGE: ${{ steps.toolchain.outputs.change }}
+        run: |
+          go mod verify
           go vet ./...
           go test ./...
+          {
+            if [ -n "$GO_CHANGE" ]; then echo "chore(deps): build with $GO_CHANGE"; else echo "chore(deps): move off retracted module versions"; fi
+            if [ -s retracted.txt ]; then echo; echo "Retracted by their authors:"; sed 's/^/- /' retracted.txt; fi
+          } > msg.txt
+          rm retracted.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(deps): build with Go $GO_VERSION"
+          git commit -a -F msg.txt
           git push origin HEAD:main
+          echo "urgent=1" >> "$GITHUB_OUTPUT"
+
+      - name: No known vulnerabilities in main
+        run: go run "$GOVULNCHECK" -tags desktop,production ./...
+
+      - name: Is the latest release vulnerable?
+        id: shipped
+        if: steps.maint.outputs.urgent != '1'
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*') || exit 0
+          git worktree add -q "$RUNNER_TEMP/shipped" "$last"
+          set +e
+          (cd "$RUNNER_TEMP/shipped" && go run "$GOVULNCHECK" -tags desktop,production ./...)
+          code=$?
+          set -e
+          # 3 = vulnerabilities found. main is clean (previous step), so releasing fixes them.
+          if [ "$code" = 3 ]; then
+            echo "::warning::$last ships a known vulnerability that main fixes; releasing now."
+            echo "urgent=1" >> "$GITHUB_OUTPUT"
+          elif [ "$code" != 0 ]; then
+            echo "::notice::Could not scan $last (exit $code); treating it as not urgent."
+          fi
+
       - id: plan
+        env:
+          URGENT: ${{ steps.maint.outputs.urgent || steps.shipped.outputs.urgent || '0' }}
         run: |
           version=$(bash scripts/autopatch.sh plan 2> plan.txt)
           cat plan.txt

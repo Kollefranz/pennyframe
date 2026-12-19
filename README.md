@@ -116,14 +116,18 @@ The `release` workflow builds the Windows zip and installer and a universal macO
 
 To rehearse without publishing, run the workflow by hand (Actions → release → *Run workflow*, enter a version): it builds every package and uploads them as workflow artifacts only.
 
-**Automatic patch releases.** Dependabot opens weekly PRs for Go modules and GitHub Actions. Patch and minor updates merge themselves once CI passes; majors wait for review. After a merge, and every Tuesday, the `autopatch` workflow:
+**Automatic patch releases.** Dependency updates merge and ship without anyone watching:
 
-- moves `go.mod` to the newest patch release of its Go version (after `go vet` and `go test` pass with it), so builds get standard-library security fixes;
-- publishes the next patch version (say v0.3.6) if go.mod or go.sum changed since the last tag and every commit since then is housekeeping (`chore`, `ci`, `docs`, `test`, `style`, `build`).
+- **Dependabot** checks Go modules daily and GitHub Actions weekly, one PR per dependency. A new version must have been public for 7 days (30 for a major) before it is offered, so a broken or malicious publish is usually caught and pulled first. Security updates skip that wait.
+- **CI merges** each Dependabot PR once both jobs pass, exactly the commit that was tested. A version that fails CI stays open and blocks nothing else; Dependabot updates the PR when the next version is out. New majors of GitHub Actions wait for review (the old major keeps working).
+- **`autopatch`** runs daily and after each merge. It commits these to `main` only after `go mod verify`, `go vet` and `go test` pass:
+  - the newest patch release of the Go version in `go.mod` (standard-library security fixes);
+  - for any module its author *retracted* (Go's way of pulling a bad release), the newest non-retracted version that is at least 7 days old.
 
-Feature or fix commits still need a tag by hand, as above; the dependency updates ship with that release. The run's summary says what it decided.
+  Then `govulncheck` must find no known vulnerability that the app actually reaches; otherwise the run fails, GitHub emails you, and nothing is released.
+- **Releases** go out as the next patch version through the `release` workflow: at once when the latest release has a known vulnerability, a Go patch release came out or a version was retracted; otherwise at most weekly. This happens only if `go.mod`/`go.sum` changed and every commit since the last tag is housekeeping (`chore`, `ci`, `docs`, `test`, `style`, `build`). Feature or fix commits still need a tag by hand, as above; until then updates collect on `main`.
 
-Locally: `./scripts/package-windows.ps1 -Version 0.3.0` (PowerShell 7, the wails CLI and [Inno Setup](https://jrsoftware.org/isinfo.php); `-NoInstaller` skips Inno) or `./scripts/package-macos.sh 0.3.0` on a Mac. Both write to `dist/`. `scripts/update-manifests.ps1` is what points the manifests at those files, so don't commit its changes unless you also publish those exact files.
+Each run's summary says what it decided. Actions are pinned to commit hashes, which can't be moved to other code the way tags can.
 
 ## Development
 
