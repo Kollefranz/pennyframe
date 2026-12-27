@@ -1,6 +1,6 @@
 cask "pennyframe" do
-  version "0.3.5"
-  sha256 "8dfbe3b7f97fa9eba598117fd0e7b294e50ce97044b8d2d508cc8047adbbc1ac"
+  version "0.4.0"
+  sha256 "254a792b9ecf84f56e07f4472522d2195ceb5efd5bda7b0196116e52cb72d194"
 
   url "https://github.com/Kollefranz/pennyframe/releases/download/v#{version}/pennyframe-#{version}-macos-universal.zip"
   name "Pennyframe"
